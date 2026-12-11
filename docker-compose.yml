@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: davinci-pms-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: davinci
+      POSTGRES_PASSWORD: davinci_local_dev_password
+      POSTGRES_DB: davinci_pms
+    ports:
+      - "5432:5432"
+    volumes:
+      - davinci_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U davinci -d davinci_pms"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  davinci_pgdata:

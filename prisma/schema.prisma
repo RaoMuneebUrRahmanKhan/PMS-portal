@@ -1,0 +1,697 @@
+// DaVinci Dental PMS — Phase 1 & Phase 2 Schema
+// Architecture: Production-oriented modular monolith (PostgreSQL + Prisma)
+// Extensible for Phase 3+ (Dental EMR, Odontogram, Treatment Planning,
+// Laboratory, Pharmacy, Inventory, Billing).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// Phase 1 Enums
+// ============================================================================
+
+enum ToothNumberingSystem {
+  FDI
+  UNIVERSAL
+}
+
+enum BranchType {
+  MAIN
+  CLINIC
+  SATELLITE
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum RoleScope {
+  ORGANIZATION
+  BRANCH
+}
+
+enum PermissionAction {
+  VIEW
+  CREATE
+  EDIT
+  DELETE
+  EXPORT
+  MANAGE
+}
+
+// ============================================================================
+// Phase 2 Enums
+// ============================================================================
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum PatientStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum DocumentCategory {
+  XRAY
+  LAB_REPORT
+  CONSENT_FORM
+  PRESCRIPTION
+  ID_PROOF
+  CLINICAL_PHOTO
+  OTHER
+}
+
+enum DoctorStatus {
+  ACTIVE
+  INACTIVE
+  ON_LEAVE
+}
+
+enum LeaveType {
+  ANNUAL
+  SICK
+  CONFERENCE
+  EMERGENCY
+  OTHER
+}
+
+enum LeaveStatus {
+  APPROVED
+  PENDING
+  CANCELLED
+}
+
+enum AppointmentTypeCode {
+  INITIAL_CONSULTATION
+  FOLLOW_UP
+  DENTAL_EXAMINATION
+  CLEANING
+  ROOT_CANAL
+  EXTRACTION
+  OTHER_PROCEDURE
+}
+
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  CHECKED_IN
+  IN_CONSULTATION
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+// ============================================================================
+// Phase 1: Organization & Multi-Branch Core
+// ============================================================================
+
+model Organization {
+  id                   String               @id @default(cuid())
+  name                 String
+  slug                 String               @unique
+  code                 String               @unique
+  currency             String               @default("PKR")
+  timezone             String               @default("Asia/Karachi")
+  toothNumberingSystem ToothNumberingSystem @default(FDI) @map("tooth_numbering_system")
+  phone                String?
+  email                String?
+  website              String?
+  address              String?
+  isActive             Boolean              @default(true) @map("is_active")
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
+
+  branches         Branch[]
+  users            User[]
+  roles            Role[]
+  auditLogs        AuditLog[]
+  sequenceCounters SequenceCounter[]
+
+  // Phase 2 relations
+  patients         Patient[]
+  patientDocuments PatientDocument[]
+  doctors          Doctor[]
+  doctorLeaves     DoctorLeave[]
+  appointmentTypes AppointmentType[]
+  appointments     Appointment[]
+
+  @@map("organizations")
+}
+
+model Branch {
+  id             String     @id @default(cuid())
+  organizationId String     @map("organization_id")
+  code           String
+  name           String
+  type           BranchType @default(CLINIC)
+  phone          String?
+  email          String?
+  address        String
+  city           String
+  state          String?
+  postalCode     String?    @map("postal_code")
+  country        String     @default("Pakistan")
+  timezone       String     @default("Asia/Karachi")
+  operatingHours Json?      @map("operating_hours")
+  isHeadquarters Boolean    @default(false) @map("is_headquarters")
+  isActive       Boolean    @default(true) @map("is_active")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  userBranches   UserBranch[]
+  userRoles      UserRole[]
+  defaultUsers   User[]        @relation("UserDefaultBranch")
+  activeSessions UserSession[] @relation("SessionActiveBranch")
+  auditLogs      AuditLog[]
+
+  // Phase 2 relations
+  registeredPatients  Patient[]             @relation("PatientRegisteredBranch")
+  patientBranchAccess PatientBranchAccess[]
+  patientDocuments    PatientDocument[]
+  doctorBranches      DoctorBranch[]
+  doctorSchedules     DoctorSchedule[]
+  doctorLeaves        DoctorLeave[]
+  appointments        Appointment[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId, isActive])
+  @@index([city])
+  @@map("branches")
+}
+
+// ============================================================================
+// Phase 1: Authentication, Staff Accounts & Session Control
+// ============================================================================
+
+model User {
+  id                String     @id @default(cuid())
+  organizationId    String     @map("organization_id")
+  employeeCode      String     @map("employee_code")
+  email             String     @unique
+  passwordHash      String     @map("password_hash")
+  firstName         String     @map("first_name")
+  lastName          String     @map("last_name")
+  phone             String?
+  jobTitle          String?    @map("job_title")
+  avatarUrl         String?    @map("avatar_url")
+  status            UserStatus @default(ACTIVE)
+  allBranchesAccess Boolean    @default(false) @map("all_branches_access")
+  defaultBranchId   String?    @map("default_branch_id")
+  lastLoginAt       DateTime?  @map("last_login_at")
+  passwordChangedAt DateTime?  @map("password_changed_at")
+  createdAt         DateTime   @default(now()) @map("created_at")
+  updatedAt         DateTime   @updatedAt @map("updated_at")
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  defaultBranch Branch?        @relation("UserDefaultBranch", fields: [defaultBranchId], references: [id], onDelete: SetNull)
+  userBranches  UserBranch[]
+  userRoles     UserRole[]
+  sessions      UserSession[]
+  loginHistory  LoginHistory[]
+  auditLogs     AuditLog[]     @relation("AuditLogActor")
+
+  // Phase 2 relations
+  doctorProfile            Doctor?
+  createdPatients          Patient[]                  @relation("PatientCreatedBy")
+  uploadedPatientDocuments PatientDocument[]          @relation("DocumentUploadedBy")
+  createdAppointments      Appointment[]              @relation("AppointmentCreatedBy")
+  cancelledAppointments    Appointment[]              @relation("AppointmentCancelledBy")
+  appointmentStatusChanges AppointmentStatusHistory[] @relation("AppointmentStatusChangedBy")
+
+  @@unique([organizationId, employeeCode])
+  @@index([organizationId, status])
+  @@map("users")
+}
+
+model UserSession {
+  id             String    @id @default(cuid())
+  userId         String    @map("user_id")
+  tokenId        String    @unique @map("token_id")
+  activeBranchId String?   @map("active_branch_id")
+  ipAddress      String?   @map("ip_address")
+  userAgent      String?   @map("user_agent")
+  lastActiveAt   DateTime  @default(now()) @map("last_active_at")
+  expiresAt      DateTime  @map("expires_at")
+  revokedAt      DateTime? @map("revoked_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeBranch Branch? @relation("SessionActiveBranch", fields: [activeBranchId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("user_sessions")
+}
+
+model LoginHistory {
+  id             String   @id @default(cuid())
+  organizationId String?  @map("organization_id")
+  userId         String?  @map("user_id")
+  email          String
+  success        Boolean
+  failureReason  String?  @map("failure_reason")
+  ipAddress      String?  @map("ip_address")
+  userAgent      String?  @map("user_agent")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([email, createdAt])
+  @@index([createdAt])
+  @@map("login_history")
+}
+
+// ============================================================================
+// Phase 1: Role-Based Access Control (RBAC) & Branch-Level Permissions
+// ============================================================================
+
+model Role {
+  id             String    @id @default(cuid())
+  organizationId String    @map("organization_id")
+  code           String
+  name           String
+  description    String?
+  scope          RoleScope @default(BRANCH)
+  isSystem       Boolean   @default(false) @map("is_system")
+  isActive       Boolean   @default(true) @map("is_active")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@unique([organizationId, code])
+  @@unique([organizationId, name])
+  @@index([organizationId, isActive])
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  module      String
+  action      PermissionAction
+  code        String           @unique
+  description String
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+
+  @@unique([module, action])
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String   @map("role_id")
+  permissionId String   @map("permission_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  roleId       String   @map("role_id")
+  branchId     String?  @map("branch_id")
+  assignedById String?  @map("assigned_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role    @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([userId, branchId])
+  @@index([userId, roleId, branchId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model UserBranch {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  branchId     String   @map("branch_id")
+  isPrimary    Boolean  @default(false) @map("is_primary")
+  isActive     Boolean  @default(true) @map("is_active")
+  assignedById String?  @map("assigned_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, branchId])
+  @@index([branchId, isActive])
+  @@map("user_branches")
+}
+
+// ============================================================================
+// Phase 1: Audit Trail & Organization-Wide Deterministic Sequences
+// ============================================================================
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  branchId       String?  @map("branch_id")
+  actorUserId    String?  @map("actor_user_id")
+  action         String
+  entityType     String   @map("entity_type")
+  entityId       String?  @map("entity_id")
+  summary        String
+  previousValues Json?    @map("previous_values")
+  newValues      Json?    @map("new_values")
+  metadata       Json?
+  ipAddress      String?  @map("ip_address")
+  userAgent      String?  @map("user_agent")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  branch       Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  actor        User?        @relation("AuditLogActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([entityType, entityId])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+model SequenceCounter {
+  id             String   @id @default(cuid())
+  organizationId String   @map("organization_id")
+  key            String
+  prefix         String
+  currentValue   Int      @default(0) @map("current_value")
+  padding        Int      @default(4)
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, key])
+  @@map("sequence_counters")
+}
+
+// ============================================================================
+// Phase 2: Patient Management (Centralized Org Identity + Branch Visits)
+// ============================================================================
+
+model Patient {
+  id                 String        @id @default(cuid())
+  organizationId     String        @map("organization_id")
+  patientCode        String        @map("patient_code")
+  registeredBranchId String        @map("registered_branch_id")
+  firstName          String        @map("first_name")
+  lastName           String        @map("last_name")
+  dateOfBirth        DateTime      @map("date_of_birth")
+  gender             Gender
+  phone              String
+  normalizedPhone    String        @map("normalized_phone")
+  email              String?
+  address            String?
+  city               String?
+  bloodGroup         String?       @map("blood_group")
+  status             PatientStatus @default(ACTIVE)
+  medicalHistory     Json?         @map("medical_history")
+  dentalHistory      Json?         @map("dental_history")
+  notes              String?
+  registeredAt       DateTime      @default(now()) @map("registered_at")
+  createdById        String?       @map("created_by_id")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  organization     Organization          @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  registeredBranch Branch                @relation("PatientRegisteredBranch", fields: [registeredBranchId], references: [id], onDelete: Restrict)
+  createdBy        User?                 @relation("PatientCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  contacts         PatientContact[]
+  branchAccess     PatientBranchAccess[]
+  documents        PatientDocument[]
+  appointments     Appointment[]
+
+  @@unique([organizationId, patientCode])
+  @@index([organizationId, normalizedPhone])
+  @@index([organizationId, lastName, firstName])
+  @@index([organizationId, status])
+  @@index([registeredBranchId])
+  @@map("patients")
+}
+
+model PatientContact {
+  id           String   @id @default(cuid())
+  patientId    String   @map("patient_id")
+  name         String
+  relationship String
+  phone        String
+  email        String?
+  isEmergency  Boolean  @default(true) @map("is_emergency")
+  isPrimary    Boolean  @default(false) @map("is_primary")
+  notes        String?
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId])
+  @@map("patient_contacts")
+}
+
+model PatientBranchAccess {
+  id           String   @id @default(cuid())
+  patientId    String   @map("patient_id")
+  branchId     String   @map("branch_id")
+  isHomeBranch Boolean  @default(false) @map("is_home_branch")
+  firstVisitAt DateTime @default(now()) @map("first_visit_at")
+  lastVisitAt  DateTime @default(now()) @map("last_visit_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  @@unique([patientId, branchId])
+  @@index([branchId, lastVisitAt])
+  @@map("patient_branch_access")
+}
+
+model PatientDocument {
+  id             String           @id @default(cuid())
+  organizationId String           @map("organization_id")
+  patientId      String           @map("patient_id")
+  branchId       String           @map("branch_id")
+  uploadedById   String?          @map("uploaded_by_id")
+  title          String
+  category       DocumentCategory @default(OTHER)
+  fileName       String           @map("file_name")
+  storedKey      String           @unique @map("stored_key")
+  mimeType       String           @map("mime_type")
+  fileSizeBytes  Int              @map("file_size_bytes")
+  notes          String?
+  createdAt      DateTime         @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  patient      Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  branch       Branch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  uploadedBy   User?        @relation("DocumentUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([patientId, createdAt])
+  @@index([branchId, createdAt])
+  @@map("patient_documents")
+}
+
+// ============================================================================
+// Phase 2: Doctor Management (Multi-Branch Fees, Schedules & Leaves)
+// ============================================================================
+
+model Doctor {
+  id                     String       @id @default(cuid())
+  organizationId         String       @map("organization_id")
+  userId                 String?      @unique @map("user_id")
+  doctorCode             String       @map("doctor_code")
+  firstName              String       @map("first_name")
+  lastName               String       @map("last_name")
+  email                  String
+  phone                  String
+  qualifications         String
+  specialization         String
+  licenseNumber          String?      @map("license_number")
+  experienceYears        Int?         @map("experience_years")
+  defaultConsultationFee Int          @default(2500) @map("default_consultation_fee")
+  bio                    String?
+  status                 DoctorStatus @default(ACTIVE)
+  createdAt              DateTime     @default(now()) @map("created_at")
+  updatedAt              DateTime     @updatedAt @map("updated_at")
+
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  user           User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  doctorBranches DoctorBranch[]
+  schedules      DoctorSchedule[]
+  leaves         DoctorLeave[]
+  appointments   Appointment[]
+
+  @@unique([organizationId, doctorCode])
+  @@unique([organizationId, email])
+  @@index([organizationId, status])
+  @@index([specialization])
+  @@map("doctors")
+}
+
+model DoctorBranch {
+  id                  String   @id @default(cuid())
+  doctorId            String   @map("doctor_id")
+  branchId            String   @map("branch_id")
+  consultationFee     Int      @map("consultation_fee")
+  slotDurationMinutes Int      @default(30) @map("slot_duration_minutes")
+  isPrimary           Boolean  @default(false) @map("is_primary")
+  isActive            Boolean  @default(true) @map("is_active")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  @@unique([doctorId, branchId])
+  @@index([branchId, isActive])
+  @@map("doctor_branches")
+}
+
+model DoctorSchedule {
+  id                  String   @id @default(cuid())
+  doctorId            String   @map("doctor_id")
+  branchId            String   @map("branch_id")
+  dayOfWeek           Int      @map("day_of_week") // 0 = Sunday .. 6 = Saturday
+  isWorking           Boolean  @default(true) @map("is_working")
+  startTime           String   @map("start_time") // "09:00"
+  endTime             String   @map("end_time") // "17:00"
+  breakStartTime      String?  @map("break_start_time") // "13:00"
+  breakEndTime        String?  @map("break_end_time") // "14:00"
+  slotDurationMinutes Int      @default(30) @map("slot_duration_minutes")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([doctorId, branchId, dayOfWeek])
+  @@index([branchId, dayOfWeek])
+  @@map("doctor_schedules")
+}
+
+model DoctorLeave {
+  id             String      @id @default(cuid())
+  organizationId String      @map("organization_id")
+  doctorId       String      @map("doctor_id")
+  branchId       String?     @map("branch_id") // null = all assigned branches
+  startDate      DateTime    @map("start_date")
+  endDate        DateTime    @map("end_date")
+  leaveType      LeaveType   @default(ANNUAL) @map("leave_type")
+  status         LeaveStatus @default(APPROVED)
+  reason         String?
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  doctor       Doctor       @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  branch       Branch?      @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@index([doctorId, startDate, endDate])
+  @@index([branchId, startDate, endDate])
+  @@map("doctor_leaves")
+}
+
+// ============================================================================
+// Phase 2: Appointment Management & Scheduling
+// ============================================================================
+
+model AppointmentType {
+  id                     String              @id @default(cuid())
+  organizationId         String              @map("organization_id")
+  code                   AppointmentTypeCode
+  name                   String
+  defaultDurationMinutes Int                 @default(30) @map("default_duration_minutes")
+  colorHex               String              @default("#0d9488") @map("color_hex")
+  isActive               Boolean             @default(true) @map("is_active")
+  createdAt              DateTime            @default(now()) @map("created_at")
+  updatedAt              DateTime            @updatedAt @map("updated_at")
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  appointments Appointment[]
+
+  @@unique([organizationId, code])
+  @@map("appointment_types")
+}
+
+model Appointment {
+  id                 String              @id @default(cuid())
+  organizationId     String              @map("organization_id")
+  appointmentCode    String              @map("appointment_code")
+  branchId           String              @map("branch_id")
+  patientId          String              @map("patient_id")
+  doctorId           String              @map("doctor_id")
+  appointmentTypeId  String?             @map("appointment_type_id")
+  type               AppointmentTypeCode @default(INITIAL_CONSULTATION)
+  status             AppointmentStatus   @default(SCHEDULED)
+  isWalkIn           Boolean             @default(false) @map("is_walk_in")
+  scheduledStart     DateTime            @map("scheduled_start")
+  scheduledEnd       DateTime            @map("scheduled_end")
+  durationMinutes    Int                 @map("duration_minutes")
+  reason             String?
+  notes              String?
+  cancellationReason String?             @map("cancellation_reason")
+  cancelledAt        DateTime?           @map("cancelled_at")
+  cancelledById      String?             @map("cancelled_by_id")
+  checkedInAt        DateTime?           @map("checked_in_at")
+  completedAt        DateTime?           @map("completed_at")
+  createdById        String?             @map("created_by_id")
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+
+  organization    Organization               @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  branch          Branch                     @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  patient         Patient                    @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor          Doctor                     @relation(fields: [doctorId], references: [id], onDelete: Restrict)
+  appointmentType AppointmentType?           @relation(fields: [appointmentTypeId], references: [id], onDelete: SetNull)
+  createdBy       User?                      @relation("AppointmentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  cancelledBy     User?                      @relation("AppointmentCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  statusHistory   AppointmentStatusHistory[]
+
+  @@unique([organizationId, appointmentCode])
+  @@index([branchId, scheduledStart])
+  @@index([doctorId, scheduledStart, scheduledEnd])
+  @@index([patientId, scheduledStart])
+  @@index([organizationId, status, scheduledStart])
+  @@map("appointments")
+}
+
+model AppointmentStatusHistory {
+  id            String             @id @default(cuid())
+  appointmentId String             @map("appointment_id")
+  fromStatus    AppointmentStatus? @map("from_status")
+  toStatus      AppointmentStatus  @map("to_status")
+  reason        String?
+  changedById   String?            @map("changed_by_id")
+  createdAt     DateTime           @default(now()) @map("created_at")
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  changedBy   User?       @relation("AppointmentStatusChangedBy", fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([appointmentId, createdAt])
+  @@map("appointment_status_history")
+}
